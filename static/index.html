@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QuizCore</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body{background:radial-gradient(1200px 600px at 50% -10%,#1e1b4b55,transparent),#0b1020;color:#e2e8f0;font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  .card{background:#111832;border:1px solid #1f2a4d;border-radius:1rem}
+  .inp{width:100%;background:#0b1226;border:1px solid #25305a;border-radius:.6rem;padding:.6rem .8rem;color:#e2e8f0;outline:none}
+  .inp:focus{border-color:#818cf8;box-shadow:0 0 0 3px #6366f133}
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:.4rem;border-radius:.6rem;padding:.5rem .95rem;font-weight:600;font-size:.875rem;transition:.15s;cursor:pointer;border:1px solid transparent}
+  .btn:disabled{opacity:.4;cursor:not-allowed}
+  .btn-p{background:#6366f1;color:#fff}.btn-p:hover:not(:disabled){background:#818cf8}
+  .btn-g{background:#1a2347;border-color:#2a3668;color:#cbd5e1}.btn-g:hover:not(:disabled){background:#243062}
+  .btn-d{background:#7f1d1d55;border-color:#991b1b;color:#fca5a5}.btn-d:hover:not(:disabled){background:#7f1d1d}
+  .lbl{display:block;font-size:.75rem;font-weight:600;color:#94a3b8;margin-bottom:.3rem;text-transform:uppercase;letter-spacing:.04em}
+  .tab{padding:.6rem 1.1rem;border-radius:.6rem;font-weight:600;font-size:.9rem;color:#94a3b8;cursor:pointer}
+  .tab.on{background:#6366f1;color:#fff}.tab:not(.on):hover{background:#1a2347}
+  .pill{display:inline-block;padding:.15rem .6rem;border-radius:999px;font-size:.72rem;font-weight:700}
+  .opt{display:flex;gap:.7rem;align-items:flex-start;width:100%;text-align:left;padding:.8rem 1rem;border:1px solid #25305a;border-radius:.7rem;background:#0b1226;cursor:pointer}
+  .opt:hover{border-color:#6366f1}.opt.sel{border-color:#818cf8;background:#1e1b4b}
+  .dot{flex:none;width:1.1rem;height:1.1rem;margin-top:.15rem;border-radius:999px;border:2px solid #475569}
+  .opt.sel .dot{border-color:#818cf8;background:radial-gradient(#818cf8 45%,transparent 50%)}
+</style>
+</head>
+<body class="min-h-screen">
+<div id="app"></div>
+<div id="modal" class="fixed inset-0 z-40 hidden items-start justify-center overflow-y-auto bg-black/70 p-4"></div>
+<div id="toast" class="fixed bottom-5 left-1/2 z-50 -translate-x-1/2"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = d => d ? new Date(d).toLocaleString([], {dateStyle:'medium', timeStyle:'short'}) : '—';
+const S = {token: localStorage.getItem('qc_token'), user: null, tab: null, quizzes: [], students: [], board: null,
+           openQuiz: null, expanded: new Set(), run: null, result: null, timer: null, saveT: null, poll: null};
+
+/* ---------- helpers ---------- */
+async function api(path, method = 'GET', body) {
+  const res = await fetch('/api' + path, {method, headers: {'Content-Type': 'application/json',
+    ...(S.token ? {Authorization: 'Bearer ' + S.token} : {})}, body: body ? JSON.stringify(body) : undefined});
+  let data = null; try { data = await res.json(); } catch (e) {}
+  if (!res.ok) {
+    if (res.status === 401 && S.token && path !== '/login') { logout(true); }
+    const d = data && data.detail;
+    throw new Error(typeof d === 'string' ? d : Array.isArray(d) ? d.map(x => x.msg).join('; ') : 'Request failed');
+  }
+  return data;
+}
+function toast(msg, bad) {
+  const t = $('#toast'); t.innerHTML = `<div class="rounded-lg px-4 py-2 text-sm font-medium shadow-lg ${bad ? 'bg-red-900 text-red-100' : 'bg-emerald-900 text-emerald-100'}">${esc(msg)}</div>`;
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.innerHTML = '', 3500);
+}
+function openModal(html, wide) {
+  const m = $('#modal'); m.innerHTML = `<div class="card my-8 w-full ${wide ? 'max-w-3xl' : 'max-w-lg'} p-6">${html}</div>`;
+  m.classList.remove('hidden'); m.classList.add('flex');
+}
+function closeModal() { const m = $('#modal'); m.classList.add('hidden'); m.classList.remove('flex'); m.innerHTML = ''; }
+function logout(expired) {
+  localStorage.removeItem('qc_token'); Object.assign(S, {token: null, user: null, run: null, result: null, tab: null});
+  clearInterval(S.timer); clearInterval(S.poll); closeModal(); render();
+  if (expired) toast('Session expired. Please sign in again.', true);
+}
+const pill = (t, c) => `<span class="pill ${c}">${esc(t)}</span>`;
+const GREEN = 'bg-emerald-900/60 text-emerald-300', RED = 'bg-red-900/60 text-red-300',
+      AMBER = 'bg-amber-900/60 text-amber-300', GRAY = 'bg-slate-700/60 text-slate-300', BLUE = 'bg-indigo-900/60 text-indigo-300';
+
+/* ---------- shell ---------- */
+function render() {
+  const app = $('#app');
+  if (!S.token || !S.user) { app.innerHTML = loginView(); return; }
+  const admin = S.user.role === 'admin';
+  const tabs = admin ? [['quizzes', 'Daily Quizzes & Questions'], ['students', 'Student Accounts'], ['board', 'Weekly Leaderboard']]
+                     : [['quizzes', 'Daily Quizzes'], ['board', 'Weekly Leaderboard']];
+  let body = '';
+  if (!admin && S.run) body = runView();
+  else if (!admin && S.result) body = `<button class="btn btn-g mb-4" data-act="back">← Back to quizzes</button>${resultHtml(S.result)}`;
+  else body = admin ? (S.tab === 'students' ? studentsView() : S.tab === 'board' ? boardView() : adminQuizzesView())
+                    : (S.tab === 'board' ? boardView() : studentQuizzesView());
+  const locked = !admin && S.run;
+  app.innerHTML = `
+  <header class="sticky top-0 z-30 border-b border-slate-800 bg-[#0b1020]/90 backdrop-blur">
+    <div class="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3">
+      <div class="flex items-center gap-3"><div class="grid h-9 w-9 place-items-center rounded-xl bg-indigo-500 font-black">Q</div>
+        <div><div class="font-bold leading-tight">QuizCore</div><div class="text-xs text-slate-400">${admin ? 'Admin Portal' : 'Student Portal'}</div></div></div>
+      ${locked ? '' : `<nav class="flex flex-wrap gap-1">${tabs.map(([k, l]) => `<button class="tab ${S.tab === k ? 'on' : ''}" data-act="tab" data-id="${k}">${l}</button>`).join('')}</nav>`}
+      <div class="flex items-center gap-3 text-sm"><span class="hidden text-slate-400 sm:inline">${esc(S.user.name)}</span>
+        ${locked ? '' : '<button class="btn btn-g" data-act="logout">Sign out</button>'}</div>
+    </div>
+  </header>
+  <main class="mx-auto max-w-5xl px-4 py-6">${body}</main>`;
+  if (S.run) tick();
+}
+
+function loginView() {
+  return `<div class="grid min-h-screen place-items-center p-4"><form data-form="login" class="card w-full max-w-sm p-8">
+    <div class="mb-6 text-center"><div class="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-2xl bg-indigo-500 text-xl font-black">Q</div>
+      <h1 class="text-2xl font-bold">QuizCore</h1><p class="mt-1 text-sm text-slate-400">Sign in to continue</p></div>
+    <label class="lbl" for="l-email">Login Email</label><input id="l-email" name="email" type="text" class="inp mb-4" autocapitalize="none" spellcheck="false" autocomplete="username" required>
+    <label class="lbl" for="l-pass">Password</label><input id="l-pass" name="password" type="password" class="inp mb-5" autocomplete="current-password" required>
+    <div id="l-err" class="mb-3 hidden rounded-lg bg-red-900/50 px-3 py-2 text-sm text-red-200"></div>
+    <button class="btn btn-p w-full py-2.5">Sign In</button></form></div>`;
+}
+
+/* ---------- shared: results + leaderboard ---------- */
+function resultHtml(r) {
+  const ans = v => v == null ? '<span class="text-slate-500">No answer</span>' : esc(v);
+  return `<div class="card mb-5 p-5"><div class="flex flex-wrap items-center justify-between gap-3">
+      <div><div class="text-xs text-slate-400">${esc(r.day_label)}</div><h2 class="text-xl font-bold">${esc(r.title)}</h2>
+        <div class="mt-1 text-xs text-slate-400">Submitted ${fmt(r.submitted_at)} • Pass mark ${r.pass_pct}%</div></div>
+      <div class="text-right"><div class="text-3xl font-black">${r.score}<span class="text-lg text-slate-400"> / ${r.total}</span></div>
+        <div class="mt-1">${pill(r.pct + '%', BLUE)} ${r.passed ? pill('PASSED', GREEN) : pill('FAILED', RED)}</div></div></div></div>
+    ${r.review.map((q, i) => `<div class="card mb-3 p-5 ${q.correct ? 'border-emerald-800/60' : 'border-red-900/60'}">
+      <div class="mb-2 flex items-start justify-between gap-3"><div class="font-semibold"><span class="text-slate-400">Q${i + 1}.</span> ${esc(q.prompt)}</div>
+        <div class="flex-none">${q.correct ? pill('✓ Correct +' + q.earned, GREEN) : pill('✗ Incorrect 0/' + q.points, RED)}</div></div>
+      <div class="grid gap-2 text-sm sm:grid-cols-2">
+        <div class="rounded-lg bg-slate-900/70 p-3"><div class="lbl">Chosen answer</div>${ans(q.given)}</div>
+        <div class="rounded-lg bg-slate-900/70 p-3"><div class="lbl">Correct answer key</div><span class="text-emerald-300">${esc(String(q.answer).split('|').join('  /  '))}</span></div></div>
+      ${q.explanation ? `<div class="mt-3 rounded-lg border border-indigo-900 bg-indigo-950/40 p-3 text-sm"><div class="lbl text-indigo-300">Solution Explanation</div><div class="whitespace-pre-wrap text-slate-300">${esc(q.explanation)}</div></div>` : ''}
+    </div>`).join('')}`;
+}
+
+function boardView() {
+  const admin = S.user.role === 'admin', b = S.board;
+  let h = `<div class="mb-4"><h2 class="text-xl font-bold">Weekly Leaderboard</h2><p class="text-sm text-slate-400">Cumulative standings across all daily quizzes. Ties are broken by accuracy, then earliest finish. Click a row to expand.</p></div>`;
+  if (!b) return h + '<div class="text-slate-400">Loading…</div>';
+  if (!b.rows.length) return h + '<div class="card p-8 text-center text-slate-400">No students registered yet.</div>';
+  h += b.rows.map(r => {
+    const open = S.expanded.has(r.key), medal = ['🥇', '🥈', '🥉'][r.rank - 1] || r.rank;
+    return `<div class="card mb-2 overflow-hidden ${r.is_me ? 'border-indigo-500' : ''}">
+      <button class="flex w-full items-center gap-3 p-4 text-left hover:bg-slate-800/40" data-act="toggle" data-id="${esc(r.key)}">
+        <div class="w-9 flex-none text-center text-lg font-bold">${medal}</div>
+        <div class="min-w-0 flex-1"><div class="truncate font-semibold">${esc(r.name)} ${r.is_me ? pill('You', BLUE) : ''}</div>
+          ${r.email ? `<div class="truncate text-xs text-slate-400">${esc(r.email)}</div>` : ''}</div>
+        <div class="hidden text-right text-xs text-slate-400 sm:block">${r.completed}/${b.quiz_count} quizzes<br>${r.accuracy}% accuracy</div>
+        <div class="w-20 flex-none text-right"><div class="text-xl font-black">${r.points}</div><div class="text-[10px] uppercase text-slate-400">points</div></div>
+        <div class="w-4 flex-none text-slate-400">${open ? '▾' : '▸'}</div></button>
+      ${open ? `<div class="border-t border-slate-800 bg-[#0d142b] p-3"><div class="overflow-x-auto"><table class="w-full text-sm">
+        <thead class="text-left text-xs uppercase text-slate-400"><tr><th class="p-2">Quiz</th><th class="p-2">Score</th><th class="p-2">%</th><th class="p-2">Result</th><th class="p-2">Submitted</th><th class="p-2"></th></tr></thead><tbody>
+        ${r.quizzes.length ? r.quizzes.map(q => `<tr class="border-t border-slate-800/70">
+          <td class="p-2"><div class="font-medium">${esc(q.title)}</div><div class="text-xs text-slate-400">${esc(q.day_label)}</div></td>
+          <td class="p-2">${q.attempted ? `${q.score}/${q.total}` : '—'}</td><td class="p-2">${q.attempted ? q.pct + '%' : '—'}</td>
+          <td class="p-2">${q.attempted ? (q.passed ? pill('Pass', GREEN) : pill('Fail', RED)) : pill('Not attempted', GRAY)}</td>
+          <td class="p-2 text-xs text-slate-400">${fmt(q.submitted_at)}</td>
+          <td class="whitespace-nowrap p-2 text-right">${q.attempted && admin ? `<button class="btn btn-g mr-1" data-act="inspect" data-q="${q.quiz_id}" data-e="${esc(r.email)}">Inspect Answers</button><button class="btn btn-d" data-act="clear" data-q="${q.quiz_id}" data-e="${esc(r.email)}" data-t="${esc(q.title)}">Clear Attempt</button>` : ''}
+            ${q.attempted && r.is_me && !admin ? `<button class="btn btn-g" data-act="myinspect" data-q="${q.quiz_id}">Inspect my answers</button>` : ''}</td></tr>`).join('')
+          : '<tr><td class="p-3 text-slate-400" colspan="6">No quizzes scheduled yet.</td></tr>'}
+        </tbody></table></div></div>` : ''}</div>`;
+  }).join('');
+  return h;
+}
+
+/* ---------- admin: quizzes ---------- */
+function adminQuizzesView() {
+  let h = `<div class="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h2 class="text-xl font-bold">Daily Quizzes & Questions</h2>
+    <p class="text-sm text-slate-400">Create quizzes, then add questions with answer keys and explanations.</p></div>
+    <button class="btn btn-p" data-act="newQuiz">+ New Quiz</button></div>`;
+  if (!S.quizzes.length) return h + '<div class="card p-8 text-center text-slate-400">No quizzes yet.</div>';
+  return h + S.quizzes.map(q => {
+    const open = S.openQuiz === q.id, pts = q.questions.reduce((a, x) => a + x.points, 0);
+    return `<div class="card mb-3 p-5"><div class="flex flex-wrap items-start justify-between gap-3">
+      <div class="min-w-0"><div class="text-xs text-slate-400">${esc(q.day_label) || 'No date label'}</div>
+        <h3 class="text-lg font-bold">${esc(q.title)}</h3><p class="text-sm text-slate-400">${esc(q.description)}</p>
+        <div class="mt-2 flex flex-wrap gap-2">${pill(q.active ? 'Active' : 'Closed', q.active ? GREEN : AMBER)}
+          ${pill(q.time_limit_min + ' min', GRAY)}${pill('Pass ' + q.pass_pct + '%', GRAY)}${pill(q.questions.length + ' questions / ' + pts + ' pts', BLUE)}
+          ${pill(q.show_explanations ? 'Explanations on' : 'Explanations off', GRAY)}</div></div>
+      <div class="flex flex-wrap gap-2"><button class="btn btn-g" data-act="openQuiz" data-id="${q.id}">${open ? 'Hide' : 'Manage'} Questions</button>
+        <button class="btn btn-g" data-act="editQuiz" data-id="${q.id}">Edit</button>
+        <button class="btn btn-d" data-act="delQuiz" data-id="${q.id}">Delete</button></div></div>
+      ${open ? `<div class="mt-4 border-t border-slate-800 pt-4"><div class="mb-3 flex items-center justify-between"><div class="font-semibold">Questions</div>
+        <button class="btn btn-p" data-act="newQ" data-id="${q.id}">+ Add Question</button></div>
+        ${q.questions.length ? q.questions.map((x, i) => `<div class="mb-2 rounded-xl bg-slate-900/60 p-4"><div class="flex items-start justify-between gap-3">
+          <div class="min-w-0 text-sm"><div class="font-semibold"><span class="text-slate-400">Q${i + 1}.</span> ${esc(x.prompt)}</div>
+            <div class="mt-1 flex flex-wrap gap-2">${pill({mcq: 'MCQ', tf: 'True/False', short: 'Short answer'}[x.type], BLUE)}${pill(x.points + ' pt', GRAY)}</div>
+            ${x.type === 'mcq' ? `<ul class="mt-2 list-inside list-disc text-slate-400">${x.options.map(o => `<li>${esc(o)}</li>`).join('')}</ul>` : ''}
+            <div class="mt-2"><span class="text-slate-400">Answer key:</span> <span class="text-emerald-300">${esc(x.answer)}</span></div>
+            ${x.explanation ? `<div class="mt-1 whitespace-pre-wrap text-slate-400"><span class="text-slate-500">Explanation:</span> ${esc(x.explanation)}</div>` : ''}</div>
+          <div class="flex flex-none gap-2"><button class="btn btn-g" data-act="editQ" data-id="${q.id}" data-q="${x.id}">Edit</button>
+            <button class="btn btn-d" data-act="delQ" data-id="${q.id}" data-q="${x.id}">Delete</button></div></div></div>`).join('')
+          : '<div class="text-sm text-slate-400">No questions yet.</div>'}</div>` : ''}</div>`;
+  }).join('');
+}
+
+function quizForm(q) {
+  q = q || {title: '', day_label: '', description: '', time_limit_min: 10, pass_pct: 50, active: true, show_explanations: true};
+  openModal(`<form data-form="quiz" data-id="${q.id || ''}"><h3 class="mb-4 text-lg font-bold">${q.id ? 'Edit' : 'New'} Quiz</h3>
+    <label class="lbl">Quiz name</label><input name="title" class="inp mb-3" required maxlength="120" value="${esc(q.title)}">
+    <label class="lbl">Date / day label</label><input name="day_label" class="inp mb-3" maxlength="60" placeholder="Day 1 • Dec 7" value="${esc(q.day_label)}">
+    <label class="lbl">Description</label><textarea name="description" class="inp mb-3" rows="2">${esc(q.description)}</textarea>
+    <div class="mb-3 grid grid-cols-2 gap-3"><div><label class="lbl">Time limit (minutes)</label><input name="time_limit_min" type="number" min="1" max="600" class="inp" required value="${q.time_limit_min}"></div>
+      <div><label class="lbl">Passing %</label><input name="pass_pct" type="number" min="0" max="100" step="any" class="inp" required value="${q.pass_pct}"></div></div>
+    <label class="mb-2 flex items-center gap-2 text-sm"><input type="checkbox" name="active" ${q.active ? 'checked' : ''}> Active (students can start it; uncheck to close)</label>
+    <label class="mb-5 flex items-center gap-2 text-sm"><input type="checkbox" name="show_explanations" ${q.show_explanations ? 'checked' : ''}> Show solution explanations to students after submission</label>
+    <div class="flex justify-end gap-2"><button type="button" class="btn btn-g" data-act="close">Cancel</button><button class="btn btn-p">Save</button></div></form>`);
+}
+
+function questionForm(quizId, x) {
+  x = x || {type: 'mcq', prompt: '', options: ['', '', '', ''], points: 1, answer: '', explanation: ''};
+  openModal(`<form data-form="question" data-id="${quizId}" data-q="${x.id || ''}"><h3 class="mb-4 text-lg font-bold">${x.id ? 'Edit' : 'Add'} Question</h3>
+    <div class="mb-3 grid grid-cols-3 gap-3"><div class="col-span-2"><label class="lbl">Type</label>
+      <select name="type" id="q-type" class="inp"><option value="mcq">Multiple Choice</option><option value="tf">True / False</option><option value="short">Short Answer</option></select></div>
+      <div><label class="lbl">Points</label><input name="points" type="number" min="1" class="inp" required value="${x.points}"></div></div>
+    <label class="lbl">Question prompt</label><textarea name="prompt" class="inp mb-3" rows="3" required>${esc(x.prompt)}</textarea>
+    <div id="q-opts-wrap" class="mb-3"><label class="lbl">Options (one per line)</label><textarea name="options" id="q-opts" class="inp" rows="4">${esc(x.options.join('\n'))}</textarea></div>
+    <div id="q-ans-wrap" class="mb-3"></div>
+    <label class="lbl">Solution explanation</label><textarea name="explanation" class="inp mb-5" rows="3" placeholder="Step-by-step explanation shown after submission">${esc(x.explanation)}</textarea>
+    <div class="flex justify-end gap-2"><button type="button" class="btn btn-g" data-act="close">Cancel</button><button class="btn btn-p">Save</button></div></form>`);
+  $('#q-type').value = x.type; syncQForm(x.answer);
+}
+function syncQForm(keep) {
+  const t = $('#q-type').value, wrap = $('#q-ans-wrap');
+  const cur = keep !== undefined ? keep : (wrap.querySelector('[name=answer]') || {}).value || '';
+  $('#q-opts-wrap').style.display = t === 'mcq' ? '' : 'none';
+  if (t === 'mcq') {
+    const opts = $('#q-opts').value.split('\n').map(s => s.trim()).filter(Boolean);
+    wrap.innerHTML = `<label class="lbl">Correct answer key</label><select name="answer" class="inp" required><option value="">Select the correct option…</option>${opts.map(o => `<option ${o.toLowerCase() === cur.toLowerCase() ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+  } else if (t === 'tf') {
+    wrap.innerHTML = `<label class="lbl">Correct answer key</label><select name="answer" class="inp"><option ${cur === 'False' ? '' : 'selected'}>True</option><option ${cur === 'False' ? 'selected' : ''}>False</option></select>`;
+  } else {
+    wrap.innerHTML = `<label class="lbl">Correct answer key (case-insensitive; separate alternatives with |)</label><input name="answer" class="inp" required maxlength="500" value="${esc(cur)}">`;
+  }
+}
+
+/* ---------- admin: students ---------- */
+function studentsView() {
+  return `<div class="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h2 class="text-xl font-bold">Student Accounts</h2>
+    <p class="text-sm text-slate-400">Admins can add, reset passwords for, and delete student accounts.</p></div>
+    <button class="btn btn-p" data-act="newStudent">+ New Student</button></div>
+    ${S.students.length ? `<div class="card divide-y divide-slate-800">${S.students.map(s => `<div class="flex flex-wrap items-center justify-between gap-3 p-4">
+      <div><div class="font-semibold">${esc(s.name)}</div><div class="text-sm text-slate-400">${esc(s.email)}</div></div>
+      <div class="flex gap-2"><button class="btn btn-g" data-act="resetPw" data-e="${esc(s.email)}">Reset Password</button>
+        <button class="btn btn-d" data-act="delStudent" data-e="${esc(s.email)}" data-t="${esc(s.name)}">Delete</button></div></div>`).join('')}</div>`
+      : '<div class="card p-8 text-center text-slate-400">No students yet.</div>'}`;
+}
+
+/* ---------- student: quizzes ---------- */
+const STATUS = {active: ['Active • Ready', GREEN], closed: ['Closed by Admin', AMBER],
+                completed: ['Completed • Attempt Locked', GRAY], in_progress: ['In Progress • Resume', BLUE]};
+function studentQuizzesView() {
+  let h = `<div class="mb-4"><h2 class="text-xl font-bold">Daily Quizzes</h2><p class="text-sm text-slate-400">Each quiz can be attempted exactly once.</p></div>`;
+  if (!S.quizzes.length) return h + '<div class="card p-8 text-center text-slate-400">No quizzes scheduled yet.</div>';
+  return h + `<div class="grid gap-3 sm:grid-cols-2">${S.quizzes.map(q => {
+    const [label, cls] = STATUS[q.status];
+    return `<div class="card flex flex-col p-5"><div class="mb-1 flex items-center justify-between gap-2"><span class="text-xs text-slate-400">${esc(q.day_label)}</span>${pill(label, cls)}</div>
+      <h3 class="text-lg font-bold">${esc(q.title)}</h3><p class="mb-3 text-sm text-slate-400">${esc(q.description)}</p>
+      <div class="mb-4 flex flex-wrap gap-2">${pill('⏱ ' + q.time_limit_min + ' min', GRAY)}${pill(q.question_count + ' questions', GRAY)}${pill('Pass ' + q.pass_pct + '%', GRAY)}</div>
+      <div class="mt-auto">${q.status === 'active' || q.status === 'in_progress' ? `<button class="btn btn-p w-full" data-act="start" data-id="${q.id}" ${q.question_count ? '' : 'disabled'}>${q.status === 'active' ? 'Start Quiz' : 'Resume Quiz'}</button>`
+        : q.status === 'completed' ? `<div class="flex items-center justify-between gap-2"><div class="text-sm"><b>${q.result.score}/${q.result.total}</b> • ${q.result.pct}% ${q.result.passed ? pill('Pass', GREEN) : pill('Fail', RED)}</div><button class="btn btn-g" data-act="myinspect" data-q="${q.id}">View Scorecard</button></div>`
+        : '<button class="btn btn-g w-full" disabled>Unavailable</button>'}</div></div>`;
+  }).join('')}</div>`;
+}
+
+/* ---------- student: quiz runner ---------- */
+function qState(r, i) { const a = r.answers[r.questions[i].id]; return a != null && String(a).trim() !== ''; }
+function runView() {
+  const r = S.run, q = r.questions[r.idx], n = r.questions.length, cur = r.answers[q.id] ?? '';
+  const attempted = r.questions.filter((_, i) => qState(r, i)).length;
+  return `<div class="mx-auto max-w-2xl"><div class="card mb-4 flex items-center justify-between p-4">
+      <div><div class="text-xs text-slate-400">${esc(r.day_label)}</div><div class="font-bold">${esc(r.title)}</div></div>
+      <div id="timer" class="rounded-xl bg-slate-900 px-4 py-2 font-mono text-xl font-bold">--:--</div></div>
+    <div class="card p-6"><div class="mb-3 flex items-center justify-between text-xs text-slate-400"><span>Question ${r.idx + 1} of ${n}</span><span>${q.points} point${q.points > 1 ? 's' : ''}</span></div>
+      <div class="mb-5 whitespace-pre-wrap text-lg font-semibold">${esc(q.prompt)}</div>
+      ${q.type === 'short' ? `<input id="short" class="inp" placeholder="Type your answer" autocomplete="off" value="${esc(cur)}">`
+        : `<div class="space-y-2">${q.options.map((o, i) => `<button class="opt ${cur === o ? 'sel' : ''}" data-act="pick" data-i="${i}"><span class="dot"></span><span>${esc(o)}</span></button>`).join('')}</div>`}
+      ${cur !== '' && q.type !== 'short' ? '<button class="mt-3 text-xs text-slate-400 underline" data-act="clearAns">Clear selection</button>' : ''}
+    </div>
+    <div class="card mt-4 p-4"><div class="flex flex-wrap items-center gap-3">
+      <button class="btn btn-g" data-act="prev" ${r.idx === 0 ? 'disabled' : ''}>← Previous</button>
+      <button class="btn btn-g" data-act="next" ${r.idx === n - 1 ? 'disabled' : ''}>Next →</button>
+      <select id="jump" class="inp w-auto flex-1" data-jump>${r.questions.map((_, i) => `<option value="${i}" ${i === r.idx ? 'selected' : ''}>Question ${i + 1} — ${qState(r, i) ? '✓ Answered' : 'Unanswered'}</option>`).join('')}</select></div>
+      <div class="mt-3 flex flex-wrap items-center justify-between gap-3"><div class="flex gap-2"><span id="b-att">${pill('Attempted: ' + attempted, GREEN)}</span><span id="b-not">${pill('Not Attempted: ' + (n - attempted), AMBER)}</span></div>
+        <button class="btn btn-p" data-act="submitRun">Submit Quiz</button></div></div></div>`;
+}
+function updateMeta() {
+  const r = S.run, n = r.questions.length, att = r.questions.filter((_, i) => qState(r, i)).length;
+  $('#b-att').innerHTML = pill('Attempted: ' + att, GREEN); $('#b-not').innerHTML = pill('Not Attempted: ' + (n - att), AMBER);
+  [...$('#jump').options].forEach((o, i) => o.textContent = `Question ${i + 1} — ${qState(r, i) ? '✓ Answered' : 'Unanswered'}`);
+}
+function setAnswer(v) {
+  const r = S.run, id = r.questions[r.idx].id;
+  if (v === '' || v == null) delete r.answers[id]; else r.answers[id] = v;
+  clearTimeout(S.saveT); S.saveT = setTimeout(save, 700);
+}
+function save() { if (S.run) api(`/quizzes/${S.run.quiz_id}/save`, 'PUT', {answers: S.run.answers}).catch(() => {}); }
+function tick() {
+  clearInterval(S.timer);
+  const upd = () => {
+    const r = S.run; if (!r) return clearInterval(S.timer);
+    const left = Math.max(0, Math.round((r.endsAt - Date.now()) / 1000)), el = $('#timer');
+    if (el) { el.textContent = String(Math.floor(left / 60)).padStart(2, '0') + ':' + String(left % 60).padStart(2, '0');
+      el.className = 'rounded-xl px-4 py-2 font-mono text-xl font-bold ' + (left <= 60 ? 'bg-red-900 text-red-200' : 'bg-slate-900'); }
+    if (left <= 0) { clearInterval(S.timer); submitRun(true); }
+  };
+  upd(); S.timer = setInterval(upd, 500);
+}
+async function submitRun(auto) {
+  const r = S.run; if (!r || r.submitting) return;
+  if (!auto) {
+    const n = r.questions.length - r.questions.filter((_, i) => qState(r, i)).length;
+    if (!confirm(n ? `You have ${n} unanswered question(s). Submit anyway? You cannot retake this quiz.` : 'Submit your quiz? You cannot retake it.')) return;
+  }
+  r.submitting = true; clearTimeout(S.saveT); clearInterval(S.timer);
+  try {
+    const res = await api(`/quizzes/${r.quiz_id}/submit`, 'POST', {answers: r.answers});
+    S.run = null; S.result = res; if (auto) toast("Time's up — your quiz was submitted.");
+    S.quizzes = await api('/quizzes');
+  } catch (e) { r.submitting = false; toast(e.message, true); tick(); }
+  render();
+}
+
+/* ---------- data loading ---------- */
+async function loadTab() {
+  try {
+    if (S.user.role === 'admin') {
+      if (S.tab === 'quizzes') S.quizzes = await api('/admin/quizzes');
+      else if (S.tab === 'students') S.students = await api('/admin/students');
+      else S.board = await api('/leaderboard');
+    } else {
+      if (S.tab === 'quizzes') S.quizzes = await api('/quizzes'); else S.board = await api('/leaderboard');
+    }
+  } catch (e) { toast(e.message, true); }
+  render();
+}
+function setTab(t) {
+  S.tab = t; S.result = null; clearInterval(S.poll);
+  if (t === 'board') S.poll = setInterval(() => { if (S.tab === 'board' && S.token && $('#modal').classList.contains('hidden')) loadTab(); }, 20000);
+  loadTab();
+}
+
+/* ---------- events ---------- */
+const A = {
+  tab: el => setTab(el.dataset.id),
+  logout: () => logout(),
+  close: closeModal,
+  back: () => { S.result = null; loadTab(); },
+  toggle: el => { const k = el.dataset.id; S.expanded.has(k) ? S.expanded.delete(k) : S.expanded.add(k); render(); },
+  newQuiz: () => quizForm(),
+  editQuiz: el => quizForm(S.quizzes.find(q => q.id === el.dataset.id)),
+  openQuiz: el => { S.openQuiz = S.openQuiz === el.dataset.id ? null : el.dataset.id; render(); },
+  delQuiz: async el => {
+    const q = S.quizzes.find(x => x.id === el.dataset.id);
+    if (!confirm(`Delete "${q.title}" and ALL student attempts for it? This cannot be undone.`)) return;
+    try { await api('/admin/quizzes/' + q.id, 'DELETE'); toast('Quiz deleted'); loadTab(); } catch (e) { toast(e.message, true); }
+  },
+  newQ: el => questionForm(el.dataset.id),
+  editQ: el => questionForm(el.dataset.id, S.quizzes.find(q => q.id === el.dataset.id).questions.find(x => x.id === el.dataset.q)),
+  delQ: async el => {
+    if (!confirm('Delete this question?')) return;
+    try { await api(`/admin/quizzes/${el.dataset.id}/questions/${el.dataset.q}`, 'DELETE'); loadTab(); } catch (e) { toast(e.message, true); }
+  },
+  newStudent: () => openModal(`<form data-form="student"><h3 class="mb-4 text-lg font-bold">New Student</h3>
+    <label class="lbl">Login Email</label><input name="email" type="text" class="inp mb-3" required autocapitalize="none" spellcheck="false">
+    <label class="lbl">Full Name</label><input name="name" class="inp mb-3" required>
+    <label class="lbl">Password (min 6)</label><input name="password" type="text" minlength="6" class="inp mb-5" required autocomplete="off">
+    <div class="flex justify-end gap-2"><button type="button" class="btn btn-g" data-act="close">Cancel</button><button class="btn btn-p">Create</button></div></form>`),
+  resetPw: el => openModal(`<form data-form="reset" data-e="${esc(el.dataset.e)}"><h3 class="mb-1 text-lg font-bold">Reset Password</h3><p class="mb-4 text-sm text-slate-400">${esc(el.dataset.e)}</p>
+    <label class="lbl">New password (min 6)</label><input name="password" type="text" minlength="6" class="inp mb-5" required autocomplete="off">
+    <div class="flex justify-end gap-2"><button type="button" class="btn btn-g" data-act="close">Cancel</button><button class="btn btn-p">Reset</button></div></form>`),
+  delStudent: async el => {
+    if (!confirm(`Delete student "${el.dataset.t}" and all of their attempts?`)) return;
+    try { await api('/admin/students/' + encodeURIComponent(el.dataset.e), 'DELETE'); toast('Student deleted'); loadTab(); } catch (e) { toast(e.message, true); }
+  },
+  inspect: async el => {
+    try { const r = await api(`/admin/attempts/${el.dataset.q}/${encodeURIComponent(el.dataset.e)}`);
+      openModal(`<div class="mb-3 flex justify-between"><div class="text-sm text-slate-400">${esc(el.dataset.e)}</div><button class="btn btn-g" data-act="close">Close</button></div>${resultHtml(r)}`, true);
+    } catch (e) { toast(e.message, true); }
+  },
+  clear: async el => {
+    if (!confirm(`Clear ${el.dataset.e}'s attempt for "${el.dataset.t}"? Their score will be removed and they can retake it.`)) return;
+    try { await api(`/admin/attempts/${el.dataset.q}/${encodeURIComponent(el.dataset.e)}`, 'DELETE'); toast('Attempt cleared'); loadTab(); } catch (e) { toast(e.message, true); }
+  },
+  myinspect: async el => {
+    try { S.result = await api(`/quizzes/${el.dataset.q}/result`); render(); window.scrollTo(0, 0); } catch (e) { toast(e.message, true); }
+  },
+  start: async el => {
+    try {
+      const r = await api(`/quizzes/${el.dataset.id}/start`, 'POST');
+      const first = r.questions.findIndex((_, i) => !r.answers[r.questions[i].id]);
+      S.run = {...r, idx: first < 0 ? 0 : first, endsAt: Date.now() + r.remaining_seconds * 1000}; render(); window.scrollTo(0, 0);
+    } catch (e) { toast(e.message, true); loadTab(); }
+  },
+  pick: el => { const q = S.run.questions[S.run.idx]; setAnswer(q.options[+el.dataset.i]); render(); },
+  clearAns: () => { setAnswer(''); render(); },
+  prev: () => { S.run.idx--; render(); }, next: () => { S.run.idx++; render(); },
+  submitRun: () => submitRun(false),
+};
+document.addEventListener('click', ev => {
+  const el = ev.target.closest('[data-act]'); if (!el) return;
+  if (ev.target === $('#modal')) return;
+  const f = A[el.dataset.act]; if (f) f(el, ev);
+});
+$('#modal').addEventListener('mousedown', ev => { if (ev.target.id === 'modal') closeModal(); });
+document.addEventListener('input', ev => {
+  if (ev.target.id === 'short') { setAnswer(ev.target.value.trim() === '' ? '' : ev.target.value); updateMeta(); }
+  if (ev.target.id === 'q-opts' || ev.target.id === 'q-type') syncQForm();
+});
+document.addEventListener('change', ev => {
+  if (ev.target.dataset && ev.target.dataset.jump !== undefined) { S.run.idx = +ev.target.value; render(); }
+});
+document.addEventListener('submit', async ev => {
+  const f = ev.target.closest('form[data-form]'); if (!f) return; ev.preventDefault();
+  const fd = new FormData(f), kind = f.dataset.form, btn = f.querySelector('button:not([type=button])');
+  if (btn) btn.disabled = true;
+  try {
+    if (kind === 'login') {
+      try {
+        const r = await api('/login', 'POST', {email: fd.get('email'), password: fd.get('password')});
+        S.token = r.token; S.user = r.user; localStorage.setItem('qc_token', r.token); S.expanded.clear(); setTab('quizzes');
+      } catch (e) { const el = $('#l-err'); el.textContent = e.message; el.classList.remove('hidden'); if (btn) btn.disabled = false; }
+      return;
+    }
+    if (kind === 'quiz') {
+      const body = {title: fd.get('title'), day_label: fd.get('day_label'), description: fd.get('description'),
+        time_limit_min: +fd.get('time_limit_min'), pass_pct: +fd.get('pass_pct'), active: fd.has('active'), show_explanations: fd.has('show_explanations')};
+      f.dataset.id ? await api('/admin/quizzes/' + f.dataset.id, 'PUT', body) : await api('/admin/quizzes', 'POST', body);
+    } else if (kind === 'question') {
+      const body = {type: fd.get('type'), prompt: fd.get('prompt'), points: +fd.get('points'), answer: fd.get('answer') || '',
+        options: (fd.get('options') || '').split('\n').map(s => s.trim()).filter(Boolean), explanation: fd.get('explanation')};
+      const base = `/admin/quizzes/${f.dataset.id}/questions`;
+      f.dataset.q ? await api(`${base}/${f.dataset.q}`, 'PUT', body) : await api(base, 'POST', body);
+    } else if (kind === 'student') {
+      await api('/admin/students', 'POST', {email: fd.get('email'), name: fd.get('name'), password: fd.get('password')});
+    } else if (kind === 'reset') {
+      await api(`/admin/students/${encodeURIComponent(f.dataset.e)}/password`, 'POST', {password: fd.get('password')});
+    }
+    closeModal(); toast('Saved'); loadTab();
+  } catch (e) { toast(e.message, true); if (btn) btn.disabled = false; }
+});
+
+/* ---------- boot ---------- */
+(async function () {
+  if (S.token) {
+    try { S.user = await api('/me'); S.tab = 'quizzes'; setTab('quizzes'); return; } catch (e) { S.token = null; localStorage.removeItem('qc_token'); }
+  }
+  render();
+})();
+</script>
+</body>
+</html>
