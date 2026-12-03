@@ -114,6 +114,18 @@ def default_password(name: str) -> str:
     return "".join(ch for ch in first.lower() if ch.isalnum()) + "123"
 
 
+RC_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no look-alike characters
+
+
+def new_recovery_code() -> str:
+    raw = "".join(secrets.choice(RC_ALPHABET) for _ in range(12))
+    return "-".join(raw[i:i + 4] for i in (0, 4, 8))
+
+
+def norm_code(code: str) -> str:
+    return "".join(ch for ch in code.upper() if ch.isalnum())
+
+
 def now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -261,6 +273,21 @@ class PasswordIn(BaseModel):
     password: str = Field(default="", max_length=200)  # blank = first name + 123
 
 
+class ResetCodeIn(BaseModel):
+    email: str = Field(min_length=1, max_length=200)
+    code: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=6, max_length=200)
+
+
+class ChangePwIn(BaseModel):
+    current: str = Field(max_length=200)
+    password: str = Field(min_length=6, max_length=200)
+
+
+class ConfirmPwIn(BaseModel):
+    password: str = Field(max_length=200)
+
+
 class ForgotIn(BaseModel):
     email: str = Field(min_length=1, max_length=200)
 
@@ -313,18 +340,21 @@ def login(body: LoginIn):
 
 @app.post("/api/signup")
 def signup(body: SignupIn):
-    """Self-registration. Always creates a student; a login ID can only exist once (case-insensitive)."""
+    """Self-registration. Always creates a student; a username can only exist once (case-insensitive)."""
     email, name = norm_email(body.email), body.name.strip()
     if not email or not name:
-        raise HTTPException(400, "Login and name are required")
+        raise HTTPException(400, "Username and name are required")
     if find_user(email):
-        raise HTTPException(409, "An account with this login already exists. Please sign in instead.")
+        raise HTTPException(409, "An account with this username already exists. Please sign in instead.")
+    code = new_recovery_code()
     try:
         get_db().users.insert_one({"email": email, "name": name, "role": "student",
-                                   "password_hash": hash_password(body.password), "created_at": now()})
+                                   "password_hash": hash_password(body.password),
+                                   "recovery_hash": hash_password(norm_code(code)), "created_at": now()})
     except DuplicateKeyError:
-        raise HTTPException(409, "An account with this login already exists. Please sign in instead.")
-    return {"token": make_token(email, "student"), "user": {"email": email, "name": name, "role": "student"}}
+        raise HTTPException(409, "An account with this username already exists. Please sign in instead.")
+    return {"token": make_token(email, "student"), "recovery_code": code,
+            "user": {"email": email, "name": name, "role": "student"}}
 
 
 @app.post("/api/forgot")
@@ -334,7 +364,56 @@ def forgot(body: ForgotIn):
     u = find_user(body.email)
     if u and u["role"] == "student":
         get_db().password_requests.update_one({"_id": u["email"]}, {"$set": {"requested_at": now()}}, upsert=True)
-    return {"ok": True, "message": "If this Login ID belongs to a student account, an admin has been asked to reset the password."}
+    return {"ok": True, "message": "If this username belongs to a student account, an admin has been asked to reset the password."}
+
+
+@app.post("/api/reset-with-code")
+def reset_with_code(body: ResetCodeIn):
+    """Student resets a forgotten password with their username + recovery code. The code is single-use:
+    a fresh one is returned. 5 wrong tries lock the account's reset for 15 minutes."""
+    bad = HTTPException(400, "Invalid username or recovery code")
+    db = get_db()
+    u = find_user(body.email)
+    if not u or u["role"] != "student":
+        raise bad
+    locked = u.get("rc_locked_until")
+    if locked and aware(locked) > now():
+        raise HTTPException(429, "Too many wrong attempts. Try again in 15 minutes.")
+    if not u.get("recovery_hash") or not verify_password(norm_code(body.code), u["recovery_hash"]):
+        fails = u.get("rc_fails", 0) + 1
+        upd = {"rc_fails": fails}
+        if fails >= 5:
+            upd = {"rc_fails": 0, "rc_locked_until": now() + timedelta(minutes=15)}
+        db.users.update_one({"_id": u["_id"]}, {"$set": upd})
+        raise bad
+    code = new_recovery_code()
+    db.users.update_one({"_id": u["_id"]},
+                        {"$set": {"password_hash": hash_password(body.password),
+                                  "recovery_hash": hash_password(norm_code(code)), "rc_fails": 0},
+                         "$unset": {"rc_locked_until": ""}})
+    db.sessions.delete_many({"email": u["email"]})
+    db.password_requests.delete_one({"_id": u["email"]})
+    return {"ok": True, "recovery_code": code}
+
+
+@app.post("/api/me/password")
+def change_password(body: ChangePwIn, user: dict = Depends(current_user)):
+    if not verify_password(body.current, user["password_hash"]):
+        raise HTTPException(400, "Current password is incorrect")
+    db = get_db()
+    db.users.update_one({"_id": user["_id"]}, {"$set": {"password_hash": hash_password(body.password)}})
+    db.sessions.delete_many({"email": user["email"]})  # sign out any other devices
+    return {"ok": True, "token": make_token(user["email"], user["role"])}
+
+
+@app.post("/api/me/recovery-code")
+def new_code(body: ConfirmPwIn, user: dict = Depends(require_student)):
+    if not verify_password(body.password, user["password_hash"]):
+        raise HTTPException(400, "Password is incorrect")
+    code = new_recovery_code()
+    get_db().users.update_one({"_id": user["_id"]}, {"$set": {"recovery_hash": hash_password(norm_code(code)),
+                                                              "rc_fails": 0}, "$unset": {"rc_locked_until": ""}})
+    return {"recovery_code": code}
 
 
 @app.get("/api/me")
@@ -460,7 +539,7 @@ def admin_list_students(_: dict = Depends(require_admin)):
 def admin_create_student(body: StudentIn, _: dict = Depends(require_admin)):
     email = norm_email(body.email)
     if not email:
-        raise HTTPException(400, "Login email cannot be empty")
+        raise HTTPException(400, "Username cannot be empty")
     password = body.password or default_password(body.name)
     if body.password and len(body.password) < 6:
         raise HTTPException(400, "Password must be at least 6 characters")

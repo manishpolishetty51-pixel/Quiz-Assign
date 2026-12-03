@@ -15,7 +15,7 @@ from main import ensure_indexes, find_user, get_db, hash_password, norm_email, n
 def main():
     p = argparse.ArgumentParser(description="Create a QuizCore account")
     p.add_argument("--role", choices=["admin", "student"], required=True)
-    p.add_argument("--email", required=True, help="Login email")
+    p.add_argument("--email", required=True, help="Username (any text, e.g. an email)")
     p.add_argument("--name", required=True, help="Full name")
     p.add_argument("--password", help="Password (prompted if omitted)")
     p.add_argument("--update", action="store_true", help="Overwrite name/role/password if the account exists")
