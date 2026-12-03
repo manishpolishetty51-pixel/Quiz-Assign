@@ -108,6 +108,12 @@ def require_student(user: dict = Depends(current_user)) -> dict:
 
 
 # ------------------------------------------------------------------ helpers
+def default_password(name: str) -> str:
+    """First name, lowercase, plus 123 (e.g. 'Chandu Reddy' -> 'chandu123')."""
+    first = (name.split() or [""])[0]
+    return "".join(ch for ch in first.lower() if ch.isalnum()) + "123"
+
+
 def now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -234,7 +240,15 @@ class QuestionIn(BaseModel):
 class StudentIn(BaseModel):
     email: str
     name: str = Field(min_length=1, max_length=100)
-    password: str = Field(min_length=6, max_length=200)
+    password: str = Field(default="", max_length=200)
+
+
+class BulkStudentsIn(BaseModel):
+    rows: List[dict] = Field(max_length=500)
+
+
+class BulkQuestionsIn(BaseModel):
+    rows: List[dict] = Field(max_length=500)
 
 
 class PasswordIn(BaseModel):
@@ -337,6 +351,49 @@ def admin_add_question(quiz_id: str, body: QuestionIn, _: dict = Depends(require
     return admin_quiz_view(r)
 
 
+QTYPES = {"mcq": "mcq", "multiplechoice": "mcq", "tf": "tf", "truefalse": "tf", "short": "short", "shortanswer": "short"}
+
+
+@app.post("/api/admin/quizzes/{quiz_id}/questions/bulk")
+def admin_bulk_questions(quiz_id: str, body: BulkQuestionsIn, _: dict = Depends(require_admin)):
+    """Add many questions at once. Row: {type, prompt, options[], answer, points, explanation}."""
+    db = get_db()
+    if not db.quizzes.find_one({"_id": quiz_id}):
+        raise HTTPException(404, "Quiz not found")
+    good, skipped = [], []
+    for i, r in enumerate(body.rows, 1):
+        try:
+            key = "".join(ch for ch in str(r.get("type", "")).lower() if ch.isalpha())
+            opts = [str(o).strip() for o in (r.get("options") or []) if str(o).strip()]
+            ans = str(r.get("answer", "")).strip()
+            if key:
+                qtype = QTYPES.get(key)
+                if not qtype:
+                    raise HTTPException(400, "Type must be mcq, tf or short")
+            elif len(opts) >= 2:  # no type given: work it out from the data
+                qtype = "mcq"
+            elif norm_text(ans) in ("true", "false"):
+                qtype = "tf"
+            else:
+                qtype = "short"
+            if qtype == "mcq" and not any(norm_text(o) == norm_text(ans) for o in opts):
+                if len(ans) == 1 and ans.upper() in "ABCDEF"[:len(opts)]:
+                    ans = opts[ord(ans.upper()) - 65]  # answer given as a letter, e.g. B
+                elif ans.isdigit() and 1 <= int(ans) <= len(opts):
+                    ans = opts[int(ans) - 1]  # answer given as an option number, e.g. 2
+            pts = int(float(str(r.get("points") or 1)))
+            q = QuestionIn(type=qtype, prompt=str(r.get("prompt", "")), options=opts, points=pts,
+                           answer=ans, explanation=str(r.get("explanation", "")))
+            good.append({"id": uuid.uuid4().hex[:12], **clean_question(q)})
+        except HTTPException as e:
+            skipped.append({"row": i, "reason": e.detail})
+        except (ValueError, TypeError):
+            skipped.append({"row": i, "reason": "Invalid or missing value (question, answer or points)"})
+    if good:
+        db.quizzes.update_one({"_id": quiz_id}, {"$push": {"questions": {"$each": good}}})
+    return {"created": len(good), "skipped": skipped}
+
+
 @app.put("/api/admin/quizzes/{quiz_id}/questions/{qid}")
 def admin_update_question(quiz_id: str, qid: str, body: QuestionIn, _: dict = Depends(require_admin)):
     q = {"id": qid, **clean_question(body)}
@@ -368,12 +425,39 @@ def admin_create_student(body: StudentIn, _: dict = Depends(require_admin)):
     email = norm_email(body.email)
     if not email:
         raise HTTPException(400, "Login email cannot be empty")
+    password = body.password or default_password(body.name)
+    if body.password and len(body.password) < 6:
+        raise HTTPException(400, "Password must be at least 6 characters")
     try:
         get_db().users.insert_one({"email": email, "name": body.name.strip(), "role": "student",
-                                   "password_hash": hash_password(body.password), "created_at": now()})
+                                   "password_hash": hash_password(password), "created_at": now()})
     except DuplicateKeyError:
         raise HTTPException(409, "An account with that email already exists")
-    return {"email": email, "name": body.name.strip()}
+    return {"email": email, "name": body.name.strip(), "password": password}
+
+
+@app.post("/api/admin/students/bulk")
+def admin_bulk_students(body: BulkStudentsIn, _: dict = Depends(require_admin)):
+    """Create many students at once. Each row: {email, name, password}. Bad rows are skipped with a reason."""
+    created, skipped = 0, []
+    for i, r in enumerate(body.rows, 1):
+        email = norm_email(str(r.get("email", "")))
+        name = str(r.get("name", "")).strip()
+        password = str(r.get("password", "")) or default_password(name)
+        if not email or not name:
+            skipped.append({"row": i, "email": email, "reason": "Missing email or name"})
+        elif r.get("password") and len(str(r["password"])) < 6:
+            skipped.append({"row": i, "email": email, "reason": "Password must be at least 6 characters"})
+        elif find_user(email):
+            skipped.append({"row": i, "email": email, "reason": "Account already exists"})
+        else:
+            try:
+                get_db().users.insert_one({"email": email, "name": name[:100], "role": "student",
+                                           "password_hash": hash_password(password), "created_at": now()})
+                created += 1
+            except DuplicateKeyError:
+                skipped.append({"row": i, "email": email, "reason": "Account already exists"})
+    return {"created": created, "skipped": skipped}
 
 
 @app.post("/api/admin/students/{email:path}/password")
