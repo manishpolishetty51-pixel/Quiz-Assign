@@ -53,7 +53,7 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = d => d ? new Date(d).toLocaleString([], {dateStyle:'medium', timeStyle:'short'}) : '—';
 const S = {token: localStorage.getItem('qc_token'), user: null, tab: null, quizzes: [], students: [], board: null,
-           openQuiz: null, expanded: new Set(), run: null, result: null, timer: null, saveT: null, poll: null};
+           openQuiz: null, resets: [], authMode: 'login', expanded: new Set(), run: null, result: null, timer: null, saveT: null, poll: null};
 
 /* ---------- helpers ---------- */
 async function api(path, method = 'GET', body) {
@@ -67,9 +67,9 @@ async function api(path, method = 'GET', body) {
   }
   return data;
 }
-function toast(msg, bad) {
+function toast(msg, bad, ms) {
   const t = $('#toast'); t.innerHTML = `<div class="rounded-lg px-4 py-2 text-sm font-medium shadow-lg ${bad ? 'bg-red-900 text-red-100' : 'bg-emerald-900 text-emerald-100'}">${esc(msg)}</div>`;
-  clearTimeout(toast.t); toast.t = setTimeout(() => t.innerHTML = '', 3500);
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.innerHTML = '', ms || 3500);
 }
 function openModal(html, wide) {
   const m = $('#modal'); m.innerHTML = `<div class="card my-2 w-full sm:my-8 ${wide ? 'max-w-3xl' : 'max-w-lg'} p-4 sm:p-6">${html}</div>`;
@@ -113,13 +113,22 @@ function render() {
 }
 
 function loginView() {
-  return `<div class="grid min-h-screen place-items-center p-4"><form data-form="login" class="card w-full max-w-sm p-8">
+  const m = S.authMode, su = m === 'signup', fg = m === 'forgot';
+  const title = su ? 'Create your student account' : fg ? 'Reset your password' : 'Sign in to continue';
+  const link = (mode, text) => `<button type="button" class="font-semibold text-indigo-300 hover:underline" data-act="authMode" data-id="${mode}">${text}</button>`;
+  return `<div class="grid min-h-screen place-items-center p-4"><form data-form="${m}" class="card w-full max-w-sm p-6 sm:p-8">
     <div class="mb-6 text-center"><div class="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-2xl bg-indigo-500 text-xl font-black">Q</div>
-      <h1 class="text-2xl font-bold">QuizCore</h1><p class="mt-1 text-sm text-slate-400">Sign in to continue</p></div>
-    <label class="lbl" for="l-email">Login Email</label><input id="l-email" name="email" type="text" class="inp mb-4" autocapitalize="none" spellcheck="false" autocomplete="username" required>
-    <label class="lbl" for="l-pass">Password</label><input id="l-pass" name="password" type="password" class="inp mb-5" autocomplete="current-password" required>
+      <h1 class="text-2xl font-bold">QuizCore</h1><p class="mt-1 text-sm text-slate-400">${title}</p></div>
+    ${su ? '<label class="lbl" for="l-name">Full Name</label><input id="l-name" name="name" class="inp mb-4" autocomplete="name" required maxlength="100">' : ''}
+    <label class="lbl" for="l-email">Login ID</label><input id="l-email" name="email" type="text" class="inp mb-4" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+    ${fg ? '<p class="mb-4 text-xs text-slate-400">Enter your Login ID. An admin will be notified and will set a new password for you.</p>' : `
+    <label class="lbl" for="l-pass">Password</label><input id="l-pass" name="password" type="password" class="inp mb-2" autocomplete="${su ? 'new-password' : 'current-password'}" ${su ? 'minlength="6"' : ''} required>
+    ${su ? '' : `<div class="mb-4 text-right text-xs">${link('forgot', 'Forgot password?')}</div>`}
+    ${su ? '<label class="lbl mt-2" for="l-conf">Confirm Password</label><input id="l-conf" name="confirm" type="password" class="inp mb-4" autocomplete="new-password" required>' : ''}`}
     <div id="l-err" class="mb-3 hidden rounded-lg bg-red-900/50 px-3 py-2 text-sm text-red-200"></div>
-    <button class="btn btn-p w-full py-2.5">Sign In</button></form></div>`;
+    <div id="l-ok" class="mb-3 hidden rounded-lg bg-emerald-900/50 px-3 py-2 text-sm text-emerald-200"></div>
+    <button class="btn btn-p w-full py-2.5">${su ? 'Create Account' : fg ? 'Request Password Reset' : 'Sign In'}</button>
+    <p class="mt-4 text-center text-sm text-slate-400">${su || fg ? 'Back to ' + link('login', 'Sign in') : 'New student? ' + link('signup', 'Create an account')}</p></form></div>`;
 }
 
 /* ---------- shared: results + leaderboard ---------- */
@@ -247,6 +256,9 @@ function studentsView() {
   return `<div class="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h2 class="text-xl font-bold">Student Accounts</h2>
     <p class="text-sm text-slate-400">Admins can add, reset passwords for, and delete student accounts.</p></div>
     <div class="flex gap-2"><button class="btn btn-g" data-act="csvStudents">⬆ Upload CSV</button><button class="btn btn-p" data-act="newStudent">+ New Student</button></div></div>
+    ${S.resets.length ? `<div class="card mb-4 border-amber-700/60 p-4"><div class="mb-2 font-semibold text-amber-300">Password reset requests (${S.resets.length})</div>
+      ${S.resets.map(r => `<div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 py-2"><div><div class="font-medium">${esc(r.name)}</div><div class="text-xs text-slate-400">${esc(r.email)} • requested ${fmt(r.requested_at)}</div></div>
+        <div class="flex gap-2"><button class="btn btn-p" data-act="resetPw" data-e="${esc(r.email)}">Reset Password</button><button class="btn btn-g" data-act="dismissReset" data-e="${esc(r.email)}">Dismiss</button></div></div>`).join('')}</div>` : ''}
     ${S.students.length ? `<div class="card divide-y divide-slate-800">${S.students.map(s => `<div class="flex flex-wrap items-center justify-between gap-3 p-4">
       <div><div class="font-semibold">${esc(s.name)}</div><div class="text-sm text-slate-400">${esc(s.email)}</div></div>
       <div class="flex gap-2"><button class="btn btn-g" data-act="resetPw" data-e="${esc(s.email)}">Reset Password</button>
@@ -334,7 +346,7 @@ async function loadTab() {
   try {
     if (S.user.role === 'admin') {
       if (S.tab === 'quizzes') S.quizzes = await api('/admin/quizzes');
-      else if (S.tab === 'students') S.students = await api('/admin/students');
+      else if (S.tab === 'students') { S.students = await api('/admin/students'); S.resets = await api('/admin/reset-requests'); }
       else S.board = await api('/leaderboard');
     } else {
       if (S.tab === 'quizzes') S.quizzes = await api('/quizzes'); else S.board = await api('/leaderboard');
@@ -350,6 +362,10 @@ function setTab(t) {
 
 /* ---------- events ---------- */
 const A = {
+  dismissReset: async el => {
+    try { await api('/admin/reset-requests/' + encodeURIComponent(el.dataset.e), 'DELETE'); loadTab(); } catch (e) { toast(e.message, true); }
+  },
+  authMode: el => { S.authMode = el.dataset.id; render(); },
   tab: el => setTab(el.dataset.id),
   logout: () => logout(),
   close: closeModal,
@@ -370,7 +386,7 @@ const A = {
     try { await api(`/admin/quizzes/${el.dataset.id}/questions/${el.dataset.q}`, 'DELETE'); loadTab(); } catch (e) { toast(e.message, true); }
   },
   newStudent: () => openModal(`<form data-form="student"><h3 class="mb-4 text-lg font-bold">New Student</h3>
-    <label class="lbl">Login Email</label><input name="email" type="text" class="inp mb-3" required autocapitalize="none" spellcheck="false">
+    <label class="lbl">Login ID</label><input name="email" type="text" class="inp mb-3" required autocapitalize="none" spellcheck="false">
     <label class="lbl">Full Name</label><input name="name" class="inp mb-3" required>
     <label class="lbl">Password (optional)</label><input name="password" type="text" class="inp mb-1" autocomplete="off" placeholder="Leave blank to auto-assign">
     <p class="mb-5 text-xs text-slate-400">If blank, the password is the first name in lowercase + 123 (Chandu → chandu123).</p>
@@ -386,7 +402,8 @@ const A = {
     <div id="csv-out" class="mb-4 hidden max-h-48 overflow-y-auto rounded-lg bg-slate-900 p-3 text-sm"></div>
     <div class="flex justify-end gap-2"><button type="button" class="btn btn-g" data-act="close">Close</button><button class="btn btn-p">Upload</button></div></form>`),
   resetPw: el => openModal(`<form data-form="reset" data-e="${esc(el.dataset.e)}"><h3 class="mb-1 text-lg font-bold">Reset Password</h3><p class="mb-4 text-sm text-slate-400">${esc(el.dataset.e)}</p>
-    <label class="lbl">New password (min 6)</label><input name="password" type="text" minlength="6" class="inp mb-5" required autocomplete="off">
+    <label class="lbl">New password (optional)</label><input name="password" type="text" class="inp mb-1" autocomplete="off" placeholder="Leave blank for first name + 123">
+    <p class="mb-5 text-xs text-slate-400">The student is signed out everywhere and uses this password next time.</p>
     <div class="flex justify-end gap-2"><button type="button" class="btn btn-g" data-act="close">Cancel</button><button class="btn btn-p">Reset</button></div></form>`),
   delStudent: async el => {
     if (!confirm(`Delete student "${el.dataset.t}" and all of their attempts?`)) return;
@@ -434,9 +451,16 @@ document.addEventListener('submit', async ev => {
   const fd = new FormData(f), kind = f.dataset.form, btn = f.querySelector('button:not([type=button])');
   if (btn) btn.disabled = true;
   try {
-    if (kind === 'login') {
+    if (kind === 'forgot') {
+      const r = await api('/forgot', 'POST', {email: fd.get('email')});
+      const ok = $('#l-ok'); ok.textContent = r.message; ok.classList.remove('hidden'); $('#l-err').classList.add('hidden');
+      return;
+    }
+    if (kind === 'login' || kind === 'signup') {
       try {
-        const r = await api('/login', 'POST', {email: fd.get('email'), password: fd.get('password')});
+        if (kind === 'signup' && fd.get('password') !== fd.get('confirm')) throw new Error('Passwords do not match');
+        const r = kind === 'login' ? await api('/login', 'POST', {email: fd.get('email'), password: fd.get('password')})
+          : await api('/signup', 'POST', {email: fd.get('email'), name: fd.get('name'), password: fd.get('password')});
         S.token = r.token; S.user = r.user; localStorage.setItem('qc_token', r.token); S.expanded.clear(); setTab('quizzes');
       } catch (e) { const el = $('#l-err'); el.textContent = e.message; el.classList.remove('hidden'); if (btn) btn.disabled = false; }
       return;
@@ -465,9 +489,10 @@ document.addEventListener('submit', async ev => {
       f.dataset.q ? await api(`${base}/${f.dataset.q}`, 'PUT', body) : await api(base, 'POST', body);
     } else if (kind === 'student') {
       const r = await api('/admin/students', 'POST', {email: fd.get('email'), name: fd.get('name'), password: fd.get('password')});
-      closeModal(); toast(`Student created. Password: ${r.password}`); loadTab(); return;
+      closeModal(); toast(`Student created. Password: ${r.password}`, false, 12000); loadTab(); return;
     } else if (kind === 'reset') {
-      await api(`/admin/students/${encodeURIComponent(f.dataset.e)}/password`, 'POST', {password: fd.get('password')});
+      const r = await api(`/admin/students/${encodeURIComponent(f.dataset.e)}/password`, 'POST', {password: fd.get('password')});
+      closeModal(); toast(`Password for ${f.dataset.e} is now: ${r.password}`, false, 15000); loadTab(); return;
     }
     closeModal(); toast('Saved'); loadTab();
   } catch (e) { toast(e.message, true); if (btn) btn.disabled = false; }

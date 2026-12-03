@@ -213,6 +213,12 @@ def attempt_summary(a: dict) -> dict:
 
 
 # ------------------------------------------------------------------- models
+class SignupIn(BaseModel):
+    email: str = Field(min_length=1, max_length=200)
+    name: str = Field(min_length=1, max_length=100)
+    password: str = Field(min_length=6, max_length=200)
+
+
 class LoginIn(BaseModel):
     email: str
     password: str
@@ -252,7 +258,11 @@ class BulkQuestionsIn(BaseModel):
 
 
 class PasswordIn(BaseModel):
-    password: str = Field(min_length=6, max_length=200)
+    password: str = Field(default="", max_length=200)  # blank = first name + 123
+
+
+class ForgotIn(BaseModel):
+    email: str = Field(min_length=1, max_length=200)
 
 
 class AnswersIn(BaseModel):
@@ -299,6 +309,32 @@ def login(body: LoginIn):
         raise HTTPException(401, "Invalid email or password")
     return {"token": make_token(user["email"], user["role"]),
             "user": {"email": user["email"], "name": user["name"], "role": user["role"]}}
+
+
+@app.post("/api/signup")
+def signup(body: SignupIn):
+    """Self-registration. Always creates a student; a login ID can only exist once (case-insensitive)."""
+    email, name = norm_email(body.email), body.name.strip()
+    if not email or not name:
+        raise HTTPException(400, "Login and name are required")
+    if find_user(email):
+        raise HTTPException(409, "An account with this login already exists. Please sign in instead.")
+    try:
+        get_db().users.insert_one({"email": email, "name": name, "role": "student",
+                                   "password_hash": hash_password(body.password), "created_at": now()})
+    except DuplicateKeyError:
+        raise HTTPException(409, "An account with this login already exists. Please sign in instead.")
+    return {"token": make_token(email, "student"), "user": {"email": email, "name": name, "role": "student"}}
+
+
+@app.post("/api/forgot")
+def forgot(body: ForgotIn):
+    """Files a password-reset request for an admin to action. It never changes a password itself,
+    and always answers the same way so it cannot be used to discover which logins exist."""
+    u = find_user(body.email)
+    if u and u["role"] == "student":
+        get_db().password_requests.update_one({"_id": u["email"]}, {"$set": {"requested_at": now()}}, upsert=True)
+    return {"ok": True, "message": "If this Login ID belongs to a student account, an admin has been asked to reset the password."}
 
 
 @app.get("/api/me")
@@ -462,10 +498,34 @@ def admin_bulk_students(body: BulkStudentsIn, _: dict = Depends(require_admin)):
 
 @app.post("/api/admin/students/{email:path}/password")
 def admin_reset_password(email: str, body: PasswordIn, _: dict = Depends(require_admin)):
-    r = get_db().users.update_one({"email": norm_email(email), "role": "student"},
-                                  {"$set": {"password_hash": hash_password(body.password)}})
-    if r.matched_count == 0:
+    db = get_db()
+    u = find_user(email)
+    if not u or u["role"] != "student":
         raise HTTPException(404, "Student not found")
+    if body.password and len(body.password) < 6:
+        raise HTTPException(400, "Password must be at least 6 characters")
+    password = body.password or default_password(u["name"])
+    db.users.update_one({"_id": u["_id"]}, {"$set": {"password_hash": hash_password(password)}})
+    db.sessions.delete_many({"email": u["email"]})  # sign the student out everywhere
+    db.password_requests.delete_one({"_id": u["email"]})
+    return {"ok": True, "password": password}
+
+
+@app.get("/api/admin/reset-requests")
+def admin_reset_requests(_: dict = Depends(require_admin)):
+    db, out = get_db(), []
+    for r in db.password_requests.find().sort("requested_at", ASCENDING):
+        u = find_user(r["_id"])
+        if u and u["role"] == "student":
+            out.append({"email": u["email"], "name": u["name"], "requested_at": iso(r["requested_at"])})
+        else:
+            db.password_requests.delete_one({"_id": r["_id"]})
+    return out
+
+
+@app.delete("/api/admin/reset-requests/{email:path}")
+def admin_dismiss_reset(email: str, _: dict = Depends(require_admin)):
+    get_db().password_requests.delete_one({"_id": norm_email(email)})
     return {"ok": True}
 
 
