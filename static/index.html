@@ -91,12 +91,12 @@ function render() {
   if (!S.token || !S.user) { app.innerHTML = loginView(); return; }
   const admin = S.user.role === 'admin';
   const tabs = admin ? [['quizzes', 'Daily Quizzes & Questions', 'Quizzes'], ['students', 'Student Accounts', 'Students'], ['board', 'Weekly Leaderboard', 'Leaderboard']]
-                     : [['quizzes', 'Daily Quizzes', 'Quizzes'], ['board', 'Weekly Leaderboard', 'Leaderboard'], ['account', 'My Account', 'Account']];
+                     : [['quizzes', 'Daily Quizzes', 'Quizzes'], ['board', 'Weekly Leaderboard', 'Leaderboard']];
   let body = '';
   if (!admin && S.run) body = runView();
   else if (!admin && S.result) body = `<button class="btn btn-g mb-4" data-act="back">← Back to quizzes</button>${resultHtml(S.result)}`;
   else body = admin ? (S.tab === 'students' ? studentsView() : S.tab === 'board' ? boardView() : adminQuizzesView())
-                    : (S.tab === 'board' ? boardView() : S.tab === 'account' ? accountView() : studentQuizzesView());
+                    : (S.tab === 'board' ? boardView() : studentQuizzesView());
   const locked = !admin && S.run;
   app.innerHTML = `
   <header class="sticky top-0 z-30 border-b border-slate-800 bg-[#0b1020]/90 backdrop-blur">
@@ -132,15 +132,6 @@ function loginView() {
     <p class="mt-4 text-center text-sm text-slate-400">${m === 'login' ? 'New student? ' + link('signup', 'Create an account') : 'Back to ' + link('login', 'Sign in')}</p></form></div>`;
 }
 
-function accountView() {
-  return `<div class="mx-auto max-w-lg"><h2 class="mb-4 text-xl font-bold">My Account</h2>
-    <form data-form="chpw" class="card p-5"><h3 class="mb-3 font-bold">Change password</h3>
-      <label class="lbl">Current password</label><input name="current" type="password" class="inp mb-3" autocomplete="current-password" required>
-      <label class="lbl">New password (min 6)</label><input name="password" type="password" minlength="6" class="inp mb-3" autocomplete="new-password" required>
-      <label class="lbl">Confirm new password</label><input name="confirm" type="password" class="inp mb-4" autocomplete="new-password" required>
-      <button class="btn btn-p">Update password</button></form></div>`;
-}
-
 /* ---------- shared: results + leaderboard ---------- */
 function resultHtml(r) {
   const ans = v => v == null ? '<span class="text-slate-500">No answer</span>' : esc(v);
@@ -171,6 +162,7 @@ function boardView() {
         <div class="w-9 flex-none text-center text-lg font-bold">${medal}</div>
         <div class="min-w-0 flex-1"><div class="truncate font-semibold">${esc(r.name)} ${r.is_me ? pill('You', BLUE) : ''}</div>
           ${r.email ? `<div class="truncate text-xs text-slate-400">${esc(r.email)}</div>` : ''}
+          
           <div class="text-xs text-slate-400 sm:hidden">${r.completed}/${b.quiz_count} quizzes • ${r.accuracy}%</div></div>
         <div class="hidden text-right text-xs text-slate-400 sm:block">${r.completed}/${b.quiz_count} quizzes<br>${r.accuracy}% accuracy</div>
         <div class="w-20 flex-none text-right"><div class="text-xl font-black">${r.points}</div><div class="text-[10px] uppercase text-slate-400">points</div></div>
@@ -459,12 +451,6 @@ document.addEventListener('submit', async ev => {
       if (fd.get('password') !== fd.get('confirm')) throw new Error('Passwords do not match');
       await api('/self-reset', 'POST', {email: fd.get('email'), password: fd.get('password')});
       S.authMode = 'login'; render(); toast('Password updated. Please sign in with your new password.', false, 6000);
-      return;
-    }
-    if (kind === 'chpw') {
-      if (fd.get('password') !== fd.get('confirm')) throw new Error('New passwords do not match');
-      const r = await api('/me/password', 'POST', {current: fd.get('current'), password: fd.get('password')});
-      S.token = r.token; localStorage.setItem('qc_token', r.token); f.reset(); if (btn) btn.disabled = false; toast('Password updated');
       return;
     }
     if (kind === 'login' || kind === 'signup') {

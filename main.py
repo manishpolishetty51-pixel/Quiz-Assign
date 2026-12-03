@@ -266,11 +266,6 @@ class SelfResetIn(BaseModel):
     password: str = Field(min_length=6, max_length=200)
 
 
-class ChangePwIn(BaseModel):
-    current: str = Field(max_length=200)
-    password: str = Field(min_length=6, max_length=200)
-
-
 class AnswersIn(BaseModel):
     answers: dict = {}
 
@@ -350,16 +345,6 @@ def self_reset(body: SelfResetIn):
                                                       "self_resets": recent + [now()]}})
     db.sessions.delete_many({"email": u["email"]})
     return {"ok": True}
-
-
-@app.post("/api/me/password")
-def change_password(body: ChangePwIn, user: dict = Depends(current_user)):
-    if not verify_password(body.current, user["password_hash"]):
-        raise HTTPException(400, "Current password is incorrect")
-    db = get_db()
-    db.users.update_one({"_id": user["_id"]}, {"$set": {"password_hash": hash_password(body.password)}})
-    db.sessions.delete_many({"email": user["email"]})  # sign out any other devices
-    return {"ok": True, "token": make_token(user["email"], user["role"])}
 
 
 @app.get("/api/me")
@@ -598,7 +583,7 @@ def leaderboard(user: dict = Depends(current_user)):
             quiz_rows.append({"quiz_id": q["_id"], "title": q["title"], "day_label": q.get("day_label", ""),
                               "attempted": bool(a), **(attempt_summary(a) if a else {})})
         rows.append({"key": str(s["_id"]), "name": s["name"],
-                     "email": s["email"] if (is_admin or me_flag) else None, "is_me": me_flag,
+                     "email": s["email"] if is_admin else None, "is_me": me_flag,
                      "points": points, "possible": possible,
                      "accuracy": round(points * 100 / possible, 1) if possible else 0.0,
                      "completed": len(atts), "last_submitted": iso(last), "quizzes": quiz_rows,
