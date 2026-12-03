@@ -114,18 +114,6 @@ def default_password(name: str) -> str:
     return "".join(ch for ch in first.lower() if ch.isalnum()) + "123"
 
 
-RC_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no look-alike characters
-
-
-def new_recovery_code() -> str:
-    raw = "".join(secrets.choice(RC_ALPHABET) for _ in range(12))
-    return "-".join(raw[i:i + 4] for i in (0, 4, 8))
-
-
-def norm_code(code: str) -> str:
-    return "".join(ch for ch in code.upper() if ch.isalnum())
-
-
 def now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -273,23 +261,14 @@ class PasswordIn(BaseModel):
     password: str = Field(default="", max_length=200)  # blank = first name + 123
 
 
-class ResetCodeIn(BaseModel):
+class SelfResetIn(BaseModel):
     email: str = Field(min_length=1, max_length=200)
-    code: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=6, max_length=200)
 
 
 class ChangePwIn(BaseModel):
     current: str = Field(max_length=200)
     password: str = Field(min_length=6, max_length=200)
-
-
-class ConfirmPwIn(BaseModel):
-    password: str = Field(max_length=200)
-
-
-class ForgotIn(BaseModel):
-    email: str = Field(min_length=1, max_length=200)
 
 
 class AnswersIn(BaseModel):
@@ -346,54 +325,31 @@ def signup(body: SignupIn):
         raise HTTPException(400, "Username and name are required")
     if find_user(email):
         raise HTTPException(409, "An account with this username already exists. Please sign in instead.")
-    code = new_recovery_code()
     try:
         get_db().users.insert_one({"email": email, "name": name, "role": "student",
-                                   "password_hash": hash_password(body.password),
-                                   "recovery_hash": hash_password(norm_code(code)), "created_at": now()})
+                                   "password_hash": hash_password(body.password), "created_at": now()})
     except DuplicateKeyError:
         raise HTTPException(409, "An account with this username already exists. Please sign in instead.")
-    return {"token": make_token(email, "student"), "recovery_code": code,
+    return {"token": make_token(email, "student"),
             "user": {"email": email, "name": name, "role": "student"}}
 
 
-@app.post("/api/forgot")
-def forgot(body: ForgotIn):
-    """Files a password-reset request for an admin to action. It never changes a password itself,
-    and always answers the same way so it cannot be used to discover which logins exist."""
-    u = find_user(body.email)
-    if u and u["role"] == "student":
-        get_db().password_requests.update_one({"_id": u["email"]}, {"$set": {"requested_at": now()}}, upsert=True)
-    return {"ok": True, "message": "If this username belongs to a student account, an admin has been asked to reset the password."}
-
-
-@app.post("/api/reset-with-code")
-def reset_with_code(body: ResetCodeIn):
-    """Student resets a forgotten password with their username + recovery code. The code is single-use:
-    a fresh one is returned. 5 wrong tries lock the account's reset for 15 minutes."""
-    bad = HTTPException(400, "Invalid username or recovery code")
+@app.post("/api/self-reset")
+def self_reset(body: SelfResetIn):
+    """A student sets a new password knowing only their username. Students only (never admins);
+    max 5 resets per account per hour; every existing session for the account is signed out."""
     db = get_db()
     u = find_user(body.email)
     if not u or u["role"] != "student":
-        raise bad
-    locked = u.get("rc_locked_until")
-    if locked and aware(locked) > now():
-        raise HTTPException(429, "Too many wrong attempts. Try again in 15 minutes.")
-    if not u.get("recovery_hash") or not verify_password(norm_code(body.code), u["recovery_hash"]):
-        fails = u.get("rc_fails", 0) + 1
-        upd = {"rc_fails": fails}
-        if fails >= 5:
-            upd = {"rc_fails": 0, "rc_locked_until": now() + timedelta(minutes=15)}
-        db.users.update_one({"_id": u["_id"]}, {"$set": upd})
-        raise bad
-    code = new_recovery_code()
-    db.users.update_one({"_id": u["_id"]},
-                        {"$set": {"password_hash": hash_password(body.password),
-                                  "recovery_hash": hash_password(norm_code(code)), "rc_fails": 0},
-                         "$unset": {"rc_locked_until": ""}})
+        raise HTTPException(404, "No student account found with this username")
+    cutoff = now() - timedelta(hours=1)
+    recent = [t for t in u.get("self_resets", []) if aware(t) > cutoff]
+    if len(recent) >= 5:
+        raise HTTPException(429, "Too many resets for this account. Try again later or ask an admin.")
+    db.users.update_one({"_id": u["_id"]}, {"$set": {"password_hash": hash_password(body.password),
+                                                      "self_resets": recent + [now()]}})
     db.sessions.delete_many({"email": u["email"]})
-    db.password_requests.delete_one({"_id": u["email"]})
-    return {"ok": True, "recovery_code": code}
+    return {"ok": True}
 
 
 @app.post("/api/me/password")
@@ -404,16 +360,6 @@ def change_password(body: ChangePwIn, user: dict = Depends(current_user)):
     db.users.update_one({"_id": user["_id"]}, {"$set": {"password_hash": hash_password(body.password)}})
     db.sessions.delete_many({"email": user["email"]})  # sign out any other devices
     return {"ok": True, "token": make_token(user["email"], user["role"])}
-
-
-@app.post("/api/me/recovery-code")
-def new_code(body: ConfirmPwIn, user: dict = Depends(require_student)):
-    if not verify_password(body.password, user["password_hash"]):
-        raise HTTPException(400, "Password is incorrect")
-    code = new_recovery_code()
-    get_db().users.update_one({"_id": user["_id"]}, {"$set": {"recovery_hash": hash_password(norm_code(code)),
-                                                              "rc_fails": 0}, "$unset": {"rc_locked_until": ""}})
-    return {"recovery_code": code}
 
 
 @app.get("/api/me")
@@ -586,26 +532,7 @@ def admin_reset_password(email: str, body: PasswordIn, _: dict = Depends(require
     password = body.password or default_password(u["name"])
     db.users.update_one({"_id": u["_id"]}, {"$set": {"password_hash": hash_password(password)}})
     db.sessions.delete_many({"email": u["email"]})  # sign the student out everywhere
-    db.password_requests.delete_one({"_id": u["email"]})
     return {"ok": True, "password": password}
-
-
-@app.get("/api/admin/reset-requests")
-def admin_reset_requests(_: dict = Depends(require_admin)):
-    db, out = get_db(), []
-    for r in db.password_requests.find().sort("requested_at", ASCENDING):
-        u = find_user(r["_id"])
-        if u and u["role"] == "student":
-            out.append({"email": u["email"], "name": u["name"], "requested_at": iso(r["requested_at"])})
-        else:
-            db.password_requests.delete_one({"_id": r["_id"]})
-    return out
-
-
-@app.delete("/api/admin/reset-requests/{email:path}")
-def admin_dismiss_reset(email: str, _: dict = Depends(require_admin)):
-    get_db().password_requests.delete_one({"_id": norm_email(email)})
-    return {"ok": True}
 
 
 @app.delete("/api/admin/students/{email:path}")

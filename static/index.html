@@ -113,18 +113,14 @@ function render() {
 }
 
 function loginView() {
-  const m = S.authMode, su = m === 'signup', fg = m === 'forgot', ad = m === 'askadmin';
-  const title = su ? 'Create your student account' : fg ? 'Reset your password' : ad ? 'Ask an admin to reset' : 'Sign in to continue';
+  const m = S.authMode, su = m === 'signup', fg = m === 'forgot';
+  const title = su ? 'Create your student account' : fg ? 'Reset your password' : 'Sign in to continue';
   const link = (mode, text) => `<button type="button" class="font-semibold text-indigo-300 hover:underline" data-act="authMode" data-id="${mode}">${text}</button>`;
   const pw = (id, name, label, auto) => `<label class="lbl" for="${id}">${label}</label><input id="${id}" name="${name}" type="password" class="inp mb-4" autocomplete="${auto}" ${su || fg ? 'minlength="6"' : ''} required>`;
-  let fields;
-  if (ad) fields = '<p class="mb-4 text-xs text-slate-400">Enter your Username. An admin will be notified and will set a new password for you.</p>';
-  else if (fg) fields = `<label class="lbl" for="l-code">Recovery Code</label><input id="l-code" name="code" class="inp mb-4 font-mono uppercase" placeholder="XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
-    ${pw('l-pass', 'password', 'New Password', 'new-password')}${pw('l-conf', 'confirm', 'Confirm New Password', 'new-password')}
-    <div class="mb-4 text-right text-xs">No recovery code? ${link('askadmin', 'Ask an admin')}</div>`;
-  else fields = `<label class="lbl" for="l-pass">Password</label><input id="l-pass" name="password" type="password" class="inp mb-2" autocomplete="${su ? 'new-password' : 'current-password'}" ${su ? 'minlength="6"' : ''} required>
-    ${su ? '' : `<div class="mb-4 text-right text-xs">${link('forgot', 'Forgot password?')}</div>`}
-    ${su ? '<label class="lbl mt-2" for="l-conf">Confirm Password</label><input id="l-conf" name="confirm" type="password" class="inp mb-4" autocomplete="new-password" required>' : ''}`;
+  const fields = su ? pw('l-pass', 'password', 'Password', 'new-password') + pw('l-conf', 'confirm', 'Confirm Password', 'new-password')
+    : fg ? pw('l-pass', 'password', 'New Password', 'new-password') + pw('l-conf', 'confirm', 'Confirm New Password', 'new-password')
+    : `<label class="lbl" for="l-pass">Password</label><input id="l-pass" name="password" type="password" class="inp mb-2" autocomplete="current-password" required>
+       <div class="mb-4 text-right text-xs">${link('forgot', 'Forgot password?')}</div>`;
   return `<div class="grid min-h-screen place-items-center p-4"><form data-form="${m}" class="card w-full max-w-sm p-6 sm:p-8">
     <div class="mb-6 text-center"><div class="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-2xl bg-indigo-500 text-xl font-black">Q</div>
       <h1 class="text-2xl font-bold">QuizCore</h1><p class="mt-1 text-sm text-slate-400">${title}</p></div>
@@ -132,29 +128,17 @@ function loginView() {
     <label class="lbl" for="l-email">Username</label><input id="l-email" name="email" type="text" class="inp mb-4" autocomplete="username" autocapitalize="none" spellcheck="false" required>
     ${fields}
     <div id="l-err" class="mb-3 hidden rounded-lg bg-red-900/50 px-3 py-2 text-sm text-red-200"></div>
-    <div id="l-ok" class="mb-3 hidden rounded-lg bg-emerald-900/50 px-3 py-2 text-sm text-emerald-200"></div>
-    <button class="btn btn-p w-full py-2.5">${su ? 'Create Account' : fg ? 'Reset Password' : ad ? 'Request Password Reset' : 'Sign In'}</button>
+    <button class="btn btn-p w-full py-2.5">${su ? 'Create Account' : fg ? 'Reset Password' : 'Sign In'}</button>
     <p class="mt-4 text-center text-sm text-slate-400">${m === 'login' ? 'New student? ' + link('signup', 'Create an account') : 'Back to ' + link('login', 'Sign in')}</p></form></div>`;
-}
-
-function showRecovery(code, title) {
-  openModal(`<h3 class="mb-1 text-lg font-bold">${esc(title)}</h3>
-    <p class="mb-3 text-sm text-slate-400">This is your <b>recovery code</b>. If you ever forget your password, enter it with your Username on the Sign in page → <i>Forgot password?</i> to set a new one yourself. <b class="text-amber-300">It is shown only once — save it somewhere safe now.</b></p>
-    <div class="mb-4 select-all rounded-xl bg-slate-900 p-4 text-center font-mono text-2xl font-bold tracking-widest text-emerald-300">${esc(code)}</div>
-    <div class="flex justify-end gap-2"><button class="btn btn-g" data-act="copyCode" data-c="${esc(code)}">Copy</button><button class="btn btn-p" data-act="close">I've saved it</button></div>`);
 }
 
 function accountView() {
   return `<div class="mx-auto max-w-lg"><h2 class="mb-4 text-xl font-bold">My Account</h2>
-    <form data-form="chpw" class="card mb-4 p-5"><h3 class="mb-3 font-bold">Change password</h3>
+    <form data-form="chpw" class="card p-5"><h3 class="mb-3 font-bold">Change password</h3>
       <label class="lbl">Current password</label><input name="current" type="password" class="inp mb-3" autocomplete="current-password" required>
       <label class="lbl">New password (min 6)</label><input name="password" type="password" minlength="6" class="inp mb-3" autocomplete="new-password" required>
       <label class="lbl">Confirm new password</label><input name="confirm" type="password" class="inp mb-4" autocomplete="new-password" required>
-      <button class="btn btn-p">Update password</button></form>
-    <form data-form="newcode" class="card p-5"><h3 class="mb-1 font-bold">Recovery code</h3>
-      <p class="mb-3 text-sm text-slate-400">Lets you reset a forgotten password yourself. Generating a new code replaces the old one.</p>
-      <label class="lbl">Confirm with your password</label><input name="password" type="password" class="inp mb-4" autocomplete="current-password" required>
-      <button class="btn btn-g">Generate new recovery code</button></form></div>`;
+      <button class="btn btn-p">Update password</button></form></div>`;
 }
 
 /* ---------- shared: results + leaderboard ---------- */
@@ -282,9 +266,6 @@ function studentsView() {
   return `<div class="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h2 class="text-xl font-bold">Student Accounts</h2>
     <p class="text-sm text-slate-400">Admins can add, reset passwords for, and delete student accounts.</p></div>
     <div class="flex gap-2"><button class="btn btn-g" data-act="csvStudents">⬆ Upload CSV</button><button class="btn btn-p" data-act="newStudent">+ New Student</button></div></div>
-    ${S.resets.length ? `<div class="card mb-4 border-amber-700/60 p-4"><div class="mb-2 font-semibold text-amber-300">Password reset requests (${S.resets.length})</div>
-      ${S.resets.map(r => `<div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 py-2"><div><div class="font-medium">${esc(r.name)}</div><div class="text-xs text-slate-400">${esc(r.email)} • requested ${fmt(r.requested_at)}</div></div>
-        <div class="flex gap-2"><button class="btn btn-p" data-act="resetPw" data-e="${esc(r.email)}">Reset Password</button><button class="btn btn-g" data-act="dismissReset" data-e="${esc(r.email)}">Dismiss</button></div></div>`).join('')}</div>` : ''}
     ${S.students.length ? `<div class="card divide-y divide-slate-800">${S.students.map(s => `<div class="flex flex-wrap items-center justify-between gap-3 p-4">
       <div><div class="font-semibold">${esc(s.name)}</div><div class="text-sm text-slate-400">${esc(s.email)}</div></div>
       <div class="flex gap-2"><button class="btn btn-g" data-act="resetPw" data-e="${esc(s.email)}">Reset Password</button>
@@ -372,7 +353,7 @@ async function loadTab() {
   try {
     if (S.user.role === 'admin') {
       if (S.tab === 'quizzes') S.quizzes = await api('/admin/quizzes');
-      else if (S.tab === 'students') { S.students = await api('/admin/students'); S.resets = await api('/admin/reset-requests'); }
+      else if (S.tab === 'students') S.students = await api('/admin/students');
       else S.board = await api('/leaderboard');
     } else {
       if (S.tab === 'quizzes') S.quizzes = await api('/quizzes'); else if (S.tab === 'board') S.board = await api('/leaderboard');
@@ -388,10 +369,6 @@ function setTab(t) {
 
 /* ---------- events ---------- */
 const A = {
-  dismissReset: async el => {
-    try { await api('/admin/reset-requests/' + encodeURIComponent(el.dataset.e), 'DELETE'); loadTab(); } catch (e) { toast(e.message, true); }
-  },
-  copyCode: el => { navigator.clipboard && navigator.clipboard.writeText(el.dataset.c).then(() => toast('Copied'), () => toast('Select and copy it manually', true)); },
   authMode: el => { S.authMode = el.dataset.id; render(); },
   tab: el => setTab(el.dataset.id),
   logout: () => logout(),
@@ -478,15 +455,10 @@ document.addEventListener('submit', async ev => {
   const fd = new FormData(f), kind = f.dataset.form, btn = f.querySelector('button:not([type=button])');
   if (btn) btn.disabled = true;
   try {
-    if (kind === 'askadmin') {
-      const r = await api('/forgot', 'POST', {email: fd.get('email')});
-      const ok = $('#l-ok'); ok.textContent = r.message; ok.classList.remove('hidden'); $('#l-err').classList.add('hidden');
-      return;
-    }
     if (kind === 'forgot') {
       if (fd.get('password') !== fd.get('confirm')) throw new Error('Passwords do not match');
-      const r = await api('/reset-with-code', 'POST', {email: fd.get('email'), code: fd.get('code'), password: fd.get('password')});
-      S.authMode = 'login'; render(); showRecovery(r.recovery_code, 'Password updated — here is your NEW recovery code'); toast('Password updated. Please sign in.');
+      await api('/self-reset', 'POST', {email: fd.get('email'), password: fd.get('password')});
+      S.authMode = 'login'; render(); toast('Password updated. Please sign in with your new password.', false, 6000);
       return;
     }
     if (kind === 'chpw') {
@@ -495,17 +467,12 @@ document.addEventListener('submit', async ev => {
       S.token = r.token; localStorage.setItem('qc_token', r.token); f.reset(); if (btn) btn.disabled = false; toast('Password updated');
       return;
     }
-    if (kind === 'newcode') {
-      const r = await api('/me/recovery-code', 'POST', {password: fd.get('password')});
-      f.reset(); if (btn) btn.disabled = false; showRecovery(r.recovery_code, 'Your new recovery code');
-      return;
-    }
     if (kind === 'login' || kind === 'signup') {
       try {
         if (kind === 'signup' && fd.get('password') !== fd.get('confirm')) throw new Error('Passwords do not match');
         const r = kind === 'login' ? await api('/login', 'POST', {email: fd.get('email'), password: fd.get('password')})
           : await api('/signup', 'POST', {email: fd.get('email'), name: fd.get('name'), password: fd.get('password')});
-        S.token = r.token; S.user = r.user; localStorage.setItem('qc_token', r.token); S.expanded.clear(); setTab('quizzes'); if (r.recovery_code) showRecovery(r.recovery_code, 'Account created — save your recovery code');
+        S.token = r.token; S.user = r.user; localStorage.setItem('qc_token', r.token); S.expanded.clear(); setTab('quizzes');
       } catch (e) { const el = $('#l-err'); el.textContent = e.message; el.classList.remove('hidden'); if (btn) btn.disabled = false; }
       return;
     }
