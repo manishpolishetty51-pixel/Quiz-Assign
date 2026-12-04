@@ -705,6 +705,6 @@ def my_result(quiz_id: str, user: dict = Depends(require_student)):
 app.mount("/static", StaticFiles(directory=os.path.join(BASE_DIR, "static")), name="static")
 
 
-@app.get("/", include_in_schema=False)
+@app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)  # HEAD: uptime monitors use it
 def index():
     return FileResponse(os.path.join(BASE_DIR, "static", "index.html"))
